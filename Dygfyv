@@ -1,0 +1,823 @@
+--==================================================
+-- ⚙️ SETTINGS
+--==================================================
+
+local SEGMENT_LENGTH = 0.3214285714
+local SEGMENT_COUNT = 7
+local SEGMENT_SIZE = 0.5
+
+-- Cục tròn ở đoạn 7
+local HEAD_OFFSET = Vector3.new(-0.15, 0, 0)
+
+--==================================================
+-- ⚪ 2 CỤC TRÒN BÊN DƯỚI ĐOẠN 1
+--==================================================
+
+local BALL_OFFSET = 0.5
+-- Độ to của 2 cục tròn
+-- Mặc định = kích thước cục tròn đầu
+
+local BALL1_OFFSET = Vector3.new(
+    0.10,
+    0.30,
+    -0.25
+)
+
+local BALL2_OFFSET = Vector3.new(
+    0.10,
+    0.30,
+    0.25
+)
+
+--==================================================
+-- 🐍 MOVEMENT
+--==================================================
+
+local SNAKE_WOBBLINESS = 75
+
+-- Khoảng cách tối đa cho phép segment bay khỏi player
+local REGEN_DISTANCE = 12
+
+local SNAKE_COLOR = Color3.fromRGB(220, 220, 220)
+local SNAKE_WETNESS = 5
+local SNAKE_MATERIAL = Enum.Material.Glass
+
+--==================================================
+-- SERVICES
+--==================================================
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+local Character =
+    LocalPlayer.Character
+    or LocalPlayer.CharacterAdded:Wait()
+
+local Root: BasePart =
+    Character:WaitForChild("HumanoidRootPart")
+
+local Humanoid =
+    Character:WaitForChild("Humanoid")
+
+--==================================================
+-- CLEAN OLD
+--==================================================
+
+local OldAttachment =
+    Root:FindFirstChild("PpAttachment")
+
+if OldAttachment then
+    OldAttachment:Destroy()
+end
+
+local OldHolder =
+    workspace:FindFirstChild("PpHolder")
+
+if OldHolder then
+    OldHolder:Destroy()
+end
+
+--==================================================
+-- PLAYER ATTACHMENT
+--==================================================
+
+local PpAttachment = Instance.new("Attachment")
+
+PpAttachment.Name = "PpAttachment"
+PpAttachment.Position =
+    Vector3.new(0, -1, -0.5)
+
+PpAttachment.Orientation =
+    Vector3.new(0, 90, 0)
+
+PpAttachment.Parent = Root
+
+--==================================================
+-- HOLDER
+--==================================================
+
+local PpHolder = Instance.new("Folder")
+
+PpHolder.Name = "PpHolder"
+PpHolder.Parent = workspace
+
+--==================================================
+-- STATE
+--==================================================
+
+local CurrentBuild = nil
+local Regenerating = false
+
+--==================================================
+-- CREATE BALL
+--==================================================
+
+local function CreateBall(
+    Parent,
+    Name,
+    Offset,
+    Size
+)
+
+    local Ball = Instance.new("Part")
+
+    Ball.Name = Name
+    Ball.Shape = Enum.PartType.Ball
+
+    Ball.Size =
+        Vector3.new(
+            Size,
+            Size,
+            Size
+        )
+
+    Ball.Color = SNAKE_COLOR
+    Ball.Material = SNAKE_MATERIAL
+
+    Ball.Reflectance =
+        math.clamp(
+            SNAKE_WETNESS / 100,
+            0,
+            1
+        )
+
+    -- Không vật lý
+    Ball.CanCollide = false
+    Ball.CanTouch = false
+    Ball.CanQuery = false
+
+    Ball.Massless = true
+    Ball.Anchored = false
+
+    Ball.CustomPhysicalProperties =
+        PhysicalProperties.new(
+            0.0001,
+            0.0001,
+            0.0001,
+            0,
+            0
+        )
+
+    Ball.Position = Root.Position
+
+    Ball.Parent = Parent
+
+    -- Bám theo segment
+    local Attachment = Instance.new("Attachment")
+
+    Attachment.Name = "BallAttachment"
+    Attachment.Position = Offset
+
+    Attachment.Parent = Ball
+
+    return Ball
+end
+
+--==================================================
+-- CREATE SNAKE
+--==================================================
+
+local function BuildSnake(
+    Length,
+    Count,
+    Size,
+    Wobbliness
+)
+
+    local Build = {}
+
+    Build.Folder =
+        Instance.new("Folder")
+
+    Build.Folder.Name =
+        "SnakeBuild"
+
+    Build.Folder.Parent =
+        PpHolder
+
+    Build.Sections = {}
+    Build.Orientations = {}
+    Build.Connection = nil
+
+    local LastSection
+
+    --==================================================
+    -- ROOT
+    --==================================================
+
+    local PpRoot =
+        Instance.new("Part")
+
+    PpRoot.Name =
+        "NewPPRoot"
+
+    PpRoot.Transparency = 1
+
+    PpRoot.CanCollide = false
+    PpRoot.CanTouch = false
+    PpRoot.CanQuery = false
+
+    PpRoot.Massless = true
+    PpRoot.Anchored = false
+    PpRoot.Size = Vector3.one
+
+    PpRoot.Parent =
+        Build.Folder
+
+    Build.Root = PpRoot
+
+    local NewPpAttachment =
+        Instance.new("Attachment")
+
+    NewPpAttachment.Name =
+        "RootAttachment"
+
+    NewPpAttachment.Parent =
+        PpRoot
+
+    --==================================================
+    -- ROOT POSITION
+    --==================================================
+
+    local AlignPp =
+        Instance.new("AlignPosition")
+
+    AlignPp.RigidityEnabled = true
+    AlignPp.Responsiveness = 200
+
+    AlignPp.Attachment0 =
+        NewPpAttachment
+
+    AlignPp.Attachment1 =
+        PpAttachment
+
+    AlignPp.Parent =
+        PpRoot
+
+    --==================================================
+    -- ROOT ROTATION
+    --==================================================
+
+    local AlignPpRotation =
+        Instance.new("AlignOrientation")
+
+    AlignPpRotation.RigidityEnabled = true
+    AlignPpRotation.Responsiveness = 200
+
+    AlignPpRotation.Attachment0 =
+        NewPpAttachment
+
+    AlignPpRotation.Attachment1 =
+        PpAttachment
+
+    AlignPpRotation.Parent =
+        PpRoot
+
+    --==================================================
+    -- SEGMENTS
+    --==================================================
+
+    for i = 1, Count do
+
+        local IsHead =
+            i == Count
+
+        local PpSection =
+            Instance.new("Part")
+
+        PpSection.Name =
+            "SnakeSegment_" .. i
+
+        PpSection.Shape =
+            IsHead
+            and Enum.PartType.Ball
+            or Enum.PartType.Cylinder
+
+        --==================================================
+        -- NO PHYSICS
+        --==================================================
+
+        PpSection.CanCollide = false
+        PpSection.CanTouch = false
+        PpSection.CanQuery = false
+
+        PpSection.Massless = true
+        PpSection.Anchored = false
+
+        PpSection.CustomPhysicalProperties =
+            PhysicalProperties.new(
+                0.0001,
+                0.0001,
+                0.0001,
+                0,
+                0
+            )
+
+        --==================================================
+        -- SIZE
+        --==================================================
+
+        if IsHead then
+
+            PpSection.Size =
+                Vector3.new(
+                    Size,
+                    Size,
+                    Size
+                )
+
+        else
+
+            PpSection.Size =
+                Vector3.new(
+                    Length,
+                    Size,
+                    Size
+                )
+
+        end
+
+        --==================================================
+        -- VISUAL
+        --==================================================
+
+        PpSection.Position =
+            Root.Position
+
+        PpSection.Color =
+            SNAKE_COLOR
+
+        PpSection.Reflectance =
+            math.clamp(
+                SNAKE_WETNESS / 100,
+                0,
+                1
+            )
+
+        PpSection.Material =
+            SNAKE_MATERIAL
+
+        --==================================================
+        -- BACK
+        --==================================================
+
+        local BackAttachment =
+            Instance.new("Attachment")
+
+        BackAttachment.Name =
+            "Back"
+
+        if IsHead then
+
+            BackAttachment.Position =
+                HEAD_OFFSET
+
+        else
+
+            BackAttachment.Position =
+                Vector3.new(
+                    -Length / 2,
+                    0,
+                    0
+                )
+
+        end
+
+        BackAttachment.Parent =
+            PpSection
+
+        --==================================================
+        -- FRONT
+        --==================================================
+
+        local FrontAttachment =
+            Instance.new("Attachment")
+
+        FrontAttachment.Name =
+            "Important"
+
+        FrontAttachment.Position =
+            Vector3.new(
+                Length / 2,
+                0,
+                0
+            )
+
+        FrontAttachment.Parent =
+            PpSection
+
+        --==================================================
+        -- PREVIOUS
+        --==================================================
+
+        local PreviousAttachment =
+            LastSection
+            and LastSection:FindFirstChild("Important")
+            or NewPpAttachment
+
+        --==================================================
+        -- BALL SOCKET
+        --==================================================
+
+        local BallsConstraint =
+            Instance.new("BallSocketConstraint")
+
+        BallsConstraint.Attachment0 =
+            PreviousAttachment
+
+        BallsConstraint.Attachment1 =
+            BackAttachment
+
+        BallsConstraint.LimitsEnabled =
+            false
+
+        BallsConstraint.TwistLimitsEnabled =
+            false
+
+        BallsConstraint.Parent =
+            PpSection
+
+        --==================================================
+        -- ORIENTATION
+        --==================================================
+
+        local AlignOrientation =
+            Instance.new("AlignOrientation")
+
+        AlignOrientation.Responsiveness =
+            Wobbliness
+
+        AlignOrientation.RigidityEnabled =
+            true
+
+        AlignOrientation.Attachment0 =
+            BackAttachment
+
+        AlignOrientation.Attachment1 =
+            PreviousAttachment
+
+        AlignOrientation.Parent =
+            PpSection
+
+        Build.Orientations[#Build.Orientations + 1] =
+            AlignOrientation
+
+        --==================================================
+        -- POSITION
+        --==================================================
+
+        local AlignPosition =
+            Instance.new("AlignPosition")
+
+        AlignPosition.Responsiveness =
+            200
+
+        AlignPosition.RigidityEnabled =
+            true
+
+        AlignPosition.Attachment0 =
+            BackAttachment
+
+        AlignPosition.Attachment1 =
+            PreviousAttachment
+
+        AlignPosition.Parent =
+            PpSection
+
+        --==================================================
+        -- SAVE
+        --==================================================
+
+        PpSection.Parent =
+            Build.Folder
+
+        Build.Sections[#Build.Sections + 1] =
+            PpSection
+
+        LastSection =
+            PpSection
+    end
+
+    --==================================================
+    -- 2 BALLS UNDER SEGMENT 1
+    --==================================================
+
+    local FirstSection =
+        Build.Sections[1]
+
+    if FirstSection then
+
+        local Ball1 =
+            CreateBall(
+                Build.Folder,
+                "BottomBall_1",
+                BALL1_OFFSET,
+                BALL_OFFSET
+            )
+
+        local Ball2 =
+            CreateBall(
+                Build.Folder,
+                "BottomBall_2",
+                BALL2_OFFSET,
+                BALL_OFFSET
+            )
+
+        --==================================================
+        -- ATTACH BALL 1
+        --==================================================
+
+        local Ball1Align =
+            Instance.new("AlignPosition")
+
+        Ball1Align.RigidityEnabled = true
+        Ball1Align.Responsiveness = 200
+
+        Ball1Align.Attachment0 =
+            Ball1:FindFirstChild("BallAttachment")
+
+        Ball1Align.Attachment1 =
+            FirstSection:FindFirstChild("Important")
+
+        Ball1Align.Parent =
+            Ball1
+
+        local Ball1Rotation =
+            Instance.new("AlignOrientation")
+
+        Ball1Rotation.RigidityEnabled = true
+        Ball1Rotation.Responsiveness = 200
+
+        Ball1Rotation.Attachment0 =
+            Ball1:FindFirstChild("BallAttachment")
+
+        Ball1Rotation.Attachment1 =
+            FirstSection:FindFirstChild("Important")
+
+        Ball1Rotation.Parent =
+            Ball1
+
+        --==================================================
+        -- ATTACH BALL 2
+        --==================================================
+
+        local Ball2Align =
+            Instance.new("AlignPosition")
+
+        Ball2Align.RigidityEnabled = true
+        Ball2Align.Responsiveness = 200
+
+        Ball2Align.Attachment0 =
+            Ball2:FindFirstChild("BallAttachment")
+
+        Ball2Align.Attachment1 =
+            FirstSection:FindFirstChild("Important")
+
+        Ball2Align.Parent =
+            Ball2
+
+        local Ball2Rotation =
+            Instance.new("AlignOrientation")
+
+        Ball2Rotation.RigidityEnabled = true
+        Ball2Rotation.Responsiveness = 200
+
+        Ball2Rotation.Attachment0 =
+            Ball2:FindFirstChild("BallAttachment")
+
+        Ball2Rotation.Attachment1 =
+            FirstSection:FindFirstChild("Important")
+
+        Ball2Rotation.Parent =
+            Ball2
+    end
+
+    --==================================================
+    -- NO COLLISION
+    --==================================================
+
+    for i = 1, #Build.Sections do
+
+        for j = i + 1, #Build.Sections do
+
+            local Constraint =
+                Instance.new(
+                    "NoCollisionConstraint"
+                )
+
+            Constraint.Part0 =
+                Build.Sections[i]
+
+            Constraint.Part1 =
+                Build.Sections[j]
+
+            Constraint.Parent =
+                Build.Sections[i]
+        end
+    end
+
+    --==================================================
+    -- MOVEMENT STATE
+    --==================================================
+
+    local Moving = false
+
+    Build.Connection =
+        RunService.Heartbeat:Connect(function()
+
+            if not Root.Parent then
+
+                if Build.Connection then
+                    Build.Connection:Disconnect()
+                end
+
+                return
+            end
+
+            local Velocity =
+                Root.AssemblyLinearVelocity
+
+            local HorizontalSpeed =
+                Vector3.new(
+                    Velocity.X,
+                    0,
+                    Velocity.Z
+                ).Magnitude
+
+            local IsMoving =
+                Humanoid.MoveDirection.Magnitude > 0.01
+                and HorizontalSpeed > 0.05
+
+            if IsMoving ~= Moving then
+
+                Moving = IsMoving
+
+                for _, Orientation
+                    in ipairs(Build.Orientations) do
+
+                    if Moving then
+
+                        Orientation.RigidityEnabled =
+                            false
+
+                        Orientation.Responsiveness =
+                            Wobbliness
+
+                    else
+
+                        Orientation.RigidityEnabled =
+                            true
+
+                        Orientation.Responsiveness =
+                            200
+
+                    end
+                end
+            end
+        end)
+
+    return Build
+end
+
+--==================================================
+-- DESTROY BUILD
+--==================================================
+
+local function DestroyBuild(Build)
+
+    if not Build then
+        return
+    end
+
+    if Build.Connection then
+        pcall(function()
+            Build.Connection:Disconnect()
+        end)
+
+        Build.Connection = nil
+    end
+
+    if Build.Folder then
+        Build.Folder:Destroy()
+    end
+end
+
+--==================================================
+-- REGENERATION
+--==================================================
+
+local function IsBuildBroken(Build)
+
+    if not Build then
+        return true
+    end
+
+    if #Build.Sections < SEGMENT_COUNT then
+        return true
+    end
+
+    for _, Section in ipairs(Build.Sections) do
+
+        if not Section
+            or not Section.Parent
+            or not Section:IsDescendantOf(
+                Build.Folder
+            ) then
+
+            return true
+        end
+
+        local Distance =
+            (Section.Position - Root.Position).Magnitude
+
+        if Distance > REGEN_DISTANCE then
+            return true
+        end
+    end
+
+    return false
+end
+
+--==================================================
+-- SAFE REBUILD
+--==================================================
+
+local function Regenerate()
+
+    if Regenerating then
+        return
+    end
+
+    Regenerating = true
+
+    local OldBuild = CurrentBuild
+
+    --==================================================
+    -- TẠO ĐỦ 7 CÁI MỚI TRƯỚC
+    --==================================================
+
+    local NewBuild =
+        BuildSnake(
+            SEGMENT_LENGTH,
+            SEGMENT_COUNT,
+            SEGMENT_SIZE,
+            SNAKE_WOBBLINESS
+        )
+
+    -- Đợi physics xử lý frame đầu tiên
+    RunService.Heartbeat:Wait()
+
+    -- Chỉ khi build mới tồn tại đầy đủ mới thay thế
+    if NewBuild
+        and #NewBuild.Sections >= SEGMENT_COUNT then
+
+        CurrentBuild = NewBuild
+
+        --==================================================
+        -- XÓA TOÀN BỘ BUILD CŨ SAU KHI BUILD MỚI XONG
+        --==================================================
+
+        if OldBuild
+            and OldBuild ~= NewBuild then
+
+            DestroyBuild(OldBuild)
+        end
+    else
+
+        -- Build mới lỗi thì không đụng build cũ
+        DestroyBuild(NewBuild)
+    end
+
+    Regenerating = false
+end
+
+--==================================================
+-- INITIAL BUILD
+--==================================================
+
+CurrentBuild =
+    BuildSnake(
+        SEGMENT_LENGTH,
+        SEGMENT_COUNT,
+        SEGMENT_SIZE,
+        SNAKE_WOBBLINESS
+    )
+
+--==================================================
+-- WATCHDOG
+--==================================================
+
+task.spawn(function()
+
+    while task.wait(0.1) do
+
+        if not Root.Parent then
+            break
+        end
+
+        if IsBuildBroken(CurrentBuild) then
+            Regenerate()
+        end
+    end
+end)
